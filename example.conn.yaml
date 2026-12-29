@@ -1,0 +1,16 @@
+# dbtool 数据库连接配置示例
+# 不区分环境；开发、测试、生产分别使用不同的配置文件。
+# 复制为实际配置文件后修改；包含密码的文件不要提交到 Git。
+
+# 必填：mysql 或 postgres。当前版本不使用 URL scheme 自动推断。
+driver: mysql
+host: 127.0.0.1
+port: 3306
+database: app
+username: app_user
+password: "change-me"
+
+# 可选：连接池最大连接数，省略时使用默认值；其他池参数使用内部默认值。
+max_connections: 8
+
+# TLS 始终开启且验证服务器证书，不提供关闭开关。

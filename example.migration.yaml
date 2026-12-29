@@ -1,0 +1,54 @@
+# dbtool 数据迁移任务配置草案
+# 实际文件命名为 xxx.migration.yaml，通过 --config 指定。
+
+source:
+  # connect 配置文件路径，使用 xxx.conn.yaml；相对路径基于本配置文件目录。
+  connect: "./source.conn.yaml"
+  # 源数据库名；覆盖 connect 文件中的 database 字段。
+  database: "source_db"
+  # 要迁移的源表；"*" 表示全部表，也可同时列出特定表。
+  tables:
+    - "*"
+    - "table1"
+    - "table2"
+
+target:
+  connect: "./target.conn.yaml"
+  database: "target_db"
+
+# 规则按 table -> column -> value 三层应用。
+# 匹配优先级：精确规则优先于通配符；同优先级后写规则覆盖先写规则。
+# 右侧 @函数名(入参) 仅为演示：@prefix(t_) 中 t_ 是传入函数的字符串参数。
+# 具体支持哪些函数及其语义后续单独定义。
+mapping:
+  table:
+    - "table1 -> t_table1"
+    - "* -> @prefix(t_)"
+
+  column:
+    - "table1.name -> p_name"
+    - "*.* -> @prefix(t_)"
+
+  value:
+    - "table1.name -> @trim()"
+    - "table1.*.bpchar -> @trim()"
+    - "*.*.bpchar -> @trim()"
+
+# 任务参数直接平铺在顶层，不单独设置 scope。
+# batch_size 由表元信息自动决定；失败默认立即停止并记住当前进度，均不在此配置。
+worker_count: 2
+
+# 可选：迁移工作目录，存放 meta 信息、index 配置、导出缓存、进度与统计信息等。
+# 相对路径以本配置文件所在目录为基准；省略时默认与执行的配置文件同级。
+work_dir: "./work"
+
+# 可选：导入成功后是否自动删除导出缓存（CSV / manifest），默认 false（保留）。
+# 无论是否删除缓存，迁移统计信息都会保留。
+auto_delete_cache: false
+
+# 可选：目标表不存在时是否自动创建（含索引），默认 true；表已存在则报错。
+create_table: true
+
+# 可选：导入前是否先 TRUNCATE 目标表，默认 false（不清空）。
+# 仅用于续跑以外的全新导入；开启后原有数据会被清空且不可回滚。
+truncate_table: false

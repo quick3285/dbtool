@@ -1,0 +1,10 @@
+# demo 目标端连接配置（仅示例，无真实密码）
+# 源端与目标端可以是不同数据库类型。
+
+driver: postgres
+host: 127.0.0.1
+port: 5432
+database: target_db
+username: app_user
+password: "change-me"
+max_connections: 8

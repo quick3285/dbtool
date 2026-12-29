@@ -1,0 +1,64 @@
+# dbtool 数据迁移任务 demo（MySQL → PostgreSQL）
+# 本文件只演示配置写法与规则效果，不代表函数清单已定稿。
+# 运行方式（尚未实现）：dbtool --config examples/demo.migration.yaml migrate
+
+source:
+  # 相对路径以本配置文件所在目录（examples/）为基准。
+  connect: "./demo.source.conn.yaml"
+  # 覆盖 connect 文件中的 database 字段。
+  database: "source_db"
+  # 要迁移的源表白名单；写 "*" 表示全部表。
+  tables:
+    - "table1"
+    - "table2"
+    - "orders"
+
+target:
+  connect: "./demo.target.conn.yaml"
+  database: "target_db"
+
+# 规则按 table -> column -> value 三层应用。
+# 匹配优先级：精确规则优先于含通配符的规则；相同匹配精度时后写覆盖先写。
+# "@函数名(入参)" 仅演示语法：@prefix(t_) 中 t_ 是传给 @prefix 的字符串参数。
+# 具体支持哪些函数及其语义后续单独定义。
+mapping:
+  table:
+    - "table1 -> t_table1"
+    - "* -> @prefix(t_)"
+
+  column:
+    - "table1.name -> p_name"
+    - "*.* -> @prefix(t_)"
+
+  value:
+    - "table1.name -> @trim()"
+    - "table1.*.bpchar -> @trim()"
+    - "*.*.bpchar -> @trim()"
+
+# 规则效果示例（按上述草案优先级推导）：
+#   table1          -> t_table1   （精确规则优先于 * -> @prefix(t_)）
+#   table2          -> t_table2   （@prefix(t_) 的入参 t_ 为前缀字符串）
+#   orders          -> t_orders
+#   table1.name     -> p_name     （精确规则优先于 *.* -> @prefix(t_)）
+#   table1.id       -> t_id
+#   table2.code     -> t_code
+#   table1.name 的值 -> 按 @trim() 演示转换（若函数最终支持）
+#   table2 中 bpchar 类型列的值 -> 按 *.*.bpchar -> @trim() 演示转换
+
+# 任务参数直接平铺在顶层，worker_count 为唯一并发数。
+# batch_size 由表元信息自动决定；失败默认立即停止并记住当前进度，均不在此配置。
+worker_count: 2
+
+# 可选：迁移工作目录；省略时默认与执行的配置文件同级。
+work_dir: "./work"
+
+# 可选：导入成功后是否自动删除导出缓存（CSV / manifest），默认 false（保留）。
+# 无论是否删除缓存，迁移统计信息都会保留。
+auto_delete_cache: false
+
+# 可选：目标表不存在时是否自动创建（含索引），默认 true；表已存在则报错。
+create_table: true
+
+# 可选：导入前是否先 TRUNCATE 目标表，默认 false（不清空）。
+# 仅用于续跑以外的全新导入；开启后原有数据会被清空且不可回滚。
+truncate_table: false

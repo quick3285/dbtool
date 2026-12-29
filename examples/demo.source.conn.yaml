@@ -1,0 +1,10 @@
+# demo 源端连接配置（仅示例，无真实密码）
+# 实际使用时复制为 xxx.conn.yaml 并填入真实连接信息。
+
+driver: mysql
+host: 127.0.0.1
+port: 3306
+database: source_db
+username: app_user
+password: "change-me"
+max_connections: 8
