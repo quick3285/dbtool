@@ -1,6 +1,8 @@
 # Rust
 debug
-target
+/target
+*.log
+!examples/workdir-sample/log/*.log
 **/*.rs.bk
 *.pdb
 **/mutants.out*/
@@ -11,7 +13,3 @@ rustc-ice-*.txt
 
 # AI
 .workbuddy
-
-
-
-

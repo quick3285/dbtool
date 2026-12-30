@@ -1,0 +1,7 @@
+{
+  "source": "table2",
+  "columns": [
+    { "name": "t_id", "source": "id" },
+    { "name": "t_code", "source": "code" }
+  ]
+}

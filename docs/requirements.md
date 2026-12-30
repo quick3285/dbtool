@@ -143,7 +143,7 @@ pub struct Capabilities {
 
 以 CSV 作为迁移数据载体时，需提前约定以下事项，避免往返丢数据：
 
-**表头约定（已确认）**：CSV **不写表头**。列名、列顺序和类型全部由 manifest 提供，CSV 第一行就是第一条数据。导入时按 manifest 的列顺序逐列映射，并严格校验每行字段数；不得根据首行猜列名，也不提供自动识别表头选项。这样可避免表头与 manifest 不一致造成错列，并让 CSV 保持为纯数据文件。
+**表头约定（已确认）**：CSV **不写表头**。源列名、列顺序与源列类型/可空性由 CSV 同级的 `source/<source_table>/meta.json` 的 `columns[]` 提供，CSV 第一行就是第一条数据。导出按 `source/<source_table>/meta.json.columns[].name` 的顺序写列；导入时按 `target/<target_table>/meta.json.columns[].source` / `name` 映射到目标列，并严格校验每行字段数；不得根据首行猜列名，也不提供自动识别表头选项。这样可避免表头与列映射不一致造成错列，并让 CSV 保持为纯数据文件。
 
 1. **编码形式**：使用标准 Base64（RFC 4648，字符集 `A-Z a-z 0-9 + / =`，保留 padding），不用 MIME 折行版本（避免 CRLF 破坏 CSV 行结构），不用无 padding 变体。标准 Base64 **不含逗号、双引号、CR 或 LF**，因此不会与 CSV 的逗号分隔、引号转义或换行规则冲突；`+`、`/`、`=` 在 CSV 中都按普通字符处理。若另行使用 URL-safe Base64，则字符集变为 `-`、`_`，同样不含 CSV 特殊字符，但本项目仍固定使用标准 Base64。
    > **可读性替代方案（讨论中，尚未替换标准 Base64）**：若希望编码结果不含任何标点，可选标准 Base32（字符集 `A-Z`、`2-7`，可省略末尾 `=` padding），仅含字母和数字，CSV 完全无需转义，体积比 Base64 大约 20%。Hex 同样只有字母和数字且更直观，但体积约为原始数据的 2 倍。Base58 无标点但实现与校验规则不如 Base32 通用。理论上可使用 Base128，但其 128 个码字必然包含 ASCII 控制字符，不能安全作为单行 CSV 文本，因此不作为候选；若限定为可见 ASCII 字符，则最多只能构造 Base94 一类编码，Base85/Base91 虽更紧凑，但仍可能包含 CSV 引号、逗号等字符，或需要额外转义。若采用 Base32，需将 3.5.1 第 1 条及「Base64」相关命名统一替换，不能只改编码器而保留旧文件格式。
@@ -152,44 +152,36 @@ pub struct Capabilities {
 
 2. **区分 NULL / 空字符串 / 空 BLOB**：三者在 CSV 中都可能表现为空字段，必须配套约定——SQL NULL 使用专门标记 `\\N`，空字符串和零字节 BLOB 均导出为空字段，由 schema 中的列类型区分。`\\N` 并非 CSV 标准，而是本项目约定的控制标记；它正好与 PostgreSQL COPY 文本格式、MySQL `LOAD DATA` 的常见空值标记一致，便于将来使用原生导入通道，但应用读取 CSV 时仍须自行实现，不能依赖通用 CSV 库。若普通文本保留原文，则字面量 `\\N` 必须额外转义；若采用文本统一 Base64，则 Base64 字符集不含反斜杠，天然不会与 NULL 标记冲突。
 
-   **控制标记命名规则（建议）**：以反斜杠 `\\` 开头作为控制值命名空间，当前仅定义 `\\N` = SQL NULL。未来新增 `\\T`、`\\F` 等标记时须登记在格式规范中，不按列类型临时发明。控制标记必须独占整个 CSV 字段，不能与普通内容拼接。Base64 文本和 BLOB 不含反斜杠，数值、时间戳和精度字符串也不含反斜杠，因此正常数据不会进入该命名空间。导入器遇到未登记的 `\\X` 应报格式错误，不静默当成普通字符串；若未来允许不编码文本，则字面反斜杠必须先转义为 `\\\\`。manifest 中的列名、文件路径、校验和等控制字段不参与此规则；CSV 没有表头，且文件路径应另行限制不能以 `\\` 开头。使用 PostgreSQL COPY / MySQL LOAD DATA 原生导入时，还需分别验证转义字符配置与转义规则，不能假设项目标记与数据库规则完全等价。
-3. **类型元数据**：CSV 本身没有 schema，BLOB 与普通文本都可能是 Base64 风格字符串；需要配套 schema/清单声明哪些列是 binary、哪些是 decimal、哪些是 timestamp，导入时按类型解码。
-4. **大对象策略**：Base64 体积增加约 33%，图片/文档等大 BLOB 不宜内嵌 CSV；建议 CSV 存文件路径与 SHA-256 校验和，二进制内容外置为文件。
+   **控制标记命名规则（建议）**：以反斜杠 `\\` 开头作为控制值命名空间，当前仅定义 `\\N` = SQL NULL。未来新增 `\\T`、`\\F` 等标记时须登记在格式规范中，不按列类型临时发明。控制标记必须独占整个 CSV 字段，不能与普通内容拼接。Base64 文本和 BLOB 不含反斜杠，数值、时间戳和精度字符串也不含反斜杠，因此正常数据不会进入该命名空间。导入器遇到未登记的 `\\X` 应报格式错误，不静默当成普通字符串；若未来允许不编码文本，则字面反斜杠必须先转义为 `\\\\`。`source/<source_table>/meta.json` 与 `target/<target_table>/meta.json` 中的列名、转换函数与文件路径等控制字段不参与此规则；CSV 没有表头，且文件路径应另行限制不能以 `\\` 开头。使用 PostgreSQL COPY / MySQL LOAD DATA 原生导入时，还需分别验证转义字符配置与转义规则，不能假设项目标记与数据库规则完全等价。
+3. **类型元数据**：CSV 本身没有 schema，BLOB 与普通文本都可能是 Base64 风格字符串；源列类型在计划阶段从源库 catalog 探测并落到该表 `source/<source_table>/meta.json.columns[].type`（含 `nullable`，字段名为 `name`），导入时目标端列类型仍从目标库 catalog 实时读取，结合源 `meta.json.columns[]` 与目标 `target/<target_table>/meta.json.columns[]` 决定哪些列是 binary、哪些是 decimal、哪些是 timestamp，按类型解码与转换，并执行 `convert` 指定的值转换函数。
+4. **大对象策略**：Base64 体积增加约 33%，图片/文档等大 BLOB 不宜内嵌 CSV；建议 CSV 存文件路径，二进制内容外置为文件。
 5. **避免用电子表格手工编辑**：Excel 等工具有单元格长度限制且可能改写长文本，Base64 大字段可能被截断；CSV 应由程序生成和消费。
 6. **导入方式**：不要手拼超长 INSERT，优先使用批量导入/LOAD DATA/COPY，避免撞数据库单包或 SQL 长度限制。
-7. **完整性校验**：关键数据可额外记录原始长度与 SHA-256，用于导入后校验；日志不打印 Base64 内容（既冗长又可能泄密）。
+7. **完整性校验**：不单独记录 CSV 的字节数、行数或 SHA-256，需要时直接读文件；日志不打印 Base64 内容（既冗长又可能泄密）。
 8. **往返测试**：覆盖随机字节、空 BLOB、含 `0x00`、非 UTF-8 字节、超长字段，确保 CSV 编解码往返一致。
 
-**文本统一编码方案（讨论中）**：可以让所有数据库文本类型（`TEXT`、`CHAR`、`VARCHAR` 等）在 CSV 中统一使用标准 Base64，避免逗号、引号、换行和首尾空格带来的 CSV 转义问题。此时普通文本不再保留原文，必须由 schema/清单标明 `text_encoding = "base64"`，不能仅凭字段外观猜测类型。建议保持数值、毫秒时间戳、DECIMAL 精度字符串和列名为可读形式，仅对文本值编码；若未来要求所有值统一编码，则需另行定义每列类型与编码，不能混用猜测规则。代价是文本体积增加约 33%、可读性下降，且导出和导入两端必须严格对称。NULL 标记、文件路径和校验和等控制字段不参与文本编码；CSV 不包含表头，列名只存在于 manifest。
+**文本统一编码方案（讨论中）**：可以让所有数据库文本类型（`TEXT`、`CHAR`、`VARCHAR` 等）在 CSV 中统一使用标准 Base64，避免逗号、引号、换行和首尾空格带来的 CSV 转义问题。此时普通文本不再保留原文，必须由运行时探测的列类型标明哪些列按 Base64 编码，不能仅凭字段外观猜测类型。建议保持数值、毫秒时间戳、DECIMAL 精度字符串和列名为可读形式，仅对文本值编码；若未来要求所有值统一编码，则需另行定义每列类型与编码，不能混用猜测规则。代价是文本体积增加约 33%、可读性下降，且导出和导入两端必须严格对称。NULL 标记与文件路径等控制字段不参与文本编码；CSV 不包含表头，源列名只存在于 `source/<source_table>/meta.json.columns[].name`。
 
-### 3.5.4 CSV 字段格式的来源（建议方案）
+### 3.5.4 CSV 字段格式的来源（提案：不生成 manifest，源信息与目标映射分置两份 meta.json）
 
-**问题**：CSV 本身只有文本，不携带类型、编码、NULL 标记或精度信息。工具不能可靠地从字段值反推格式——Base64 文本、DECIMAL 字符串和毫秒时间戳都只是普通字符串。因此字段格式必须来自**独立的结构清单（manifest）**，而不是运行时猜测。
+**问题**：CSV 本身只有文本，不携带类型、编码、NULL 标记或精度信息。工具不能可靠地从字段值反推格式——Base64 文本、DECIMAL 字符串和毫秒时间戳都只是普通字符串。因此字段格式必须来自**数据库 catalog 探测出的源字段信息与列映射**，而不是运行时猜测。
 
-建议每次数据导出同时生成两个文件：
+**不单独生成 manifest.json，也不记录 CSV 的字节数、行数与 SHA-256 校验码**：导出缓存就是 `source/<source_table>/[0-9]{9}.csv` 本身，需要行数、字节数或内容时直接读文件即可；源侧导出状态与 offset 记在同级 `source/<source_table>/status.json`，目标侧导入状态与 offset 记在 `target/<target_table>/status.json`。`work_dir` 内需要持久化的信息只有：
 
-```text
-data.csv       # 数据
-manifest.json  # schema、类型、编码、校验信息和导入映射
-```
+- `index.json`：源/目标端完整连接信息（`driver`、`host`、`port`、`database`、`username`、`password`、`max_connections`，其中 `password` 为工具内部加密后的密文）与 `task` 段的 yaml 任务配置快照（表清单、映射规则、并发数与任务开关）；不定义解析后的表结构；
+- `source/<source_table>/meta.json`：源侧信息，含 `index_key`、`row_estimate`、`avg_row_bytes` 与 `columns[]`（每项含 `name`、`type`、`nullable`，数组顺序即 CSV 列序）；不记录表名与映射；
+- `source/<source_table>/status.json`：源侧导出状态与 offset（`status`、`create_at`、`updated_at`、`last_csv_file`、`last_csv_line`、`last_key`、`last_error`），与 CSV 同级；
+- `target/<target_table>/meta.json`：目标侧映射信息，含 `source`（源表名）与 `columns[]`（每项含 `name` 目标列名、`source` 源列名，按需含 `convert` 转换函数）；不记录类型与可空性；
+- `target/<target_table>/status.json`：目标侧导入状态与 offset（字段布局同 `status.json`）；
+- 固定 CSV 契约：UTF-8 无 BOM、LF 换行、无表头、逗号分隔、标准 CSV 引号转义、NULL 为 `\\N`。
 
-manifest 至少记录：
+源列类型与可空性在计划阶段从源库 catalog 探测后落到 `source/<source_table>/meta.json`（如 MySQL `information_schema`、PostgreSQL `information_schema` / `pg_catalog`）；目标端列类型、长度、字符集、主键与索引**不落盘**，在导入/建表阶段实时从目标库 catalog 读取，避免快照与 catalog 漂移。
 
-- 格式版本，用于未来演进；
-- 源数据库类型与版本（若可获得）、数据库/schema/表名；
-- 列名、顺序、源类型、目标类型、是否可空；
-- 值编码：如 `base64_text`、`number`、`decimal_string`、`unix_millis`、`binary_base64`；
-- 字符集（文本 Base64 解码后按 UTF-8 还原）；
-- NULL 标记 `\\N`、CSV 分隔符与引号规则；
-- 数据文件格式（UTF-8、换行、无表头、列顺序固定）；
-- 行数、各数据文件长度及 SHA-256，用于完整性和错配检查；
-- 导出时间与工具版本。
+**导入流程**：读取 `source/<source_table>/meta.json`、`target/<target_table>/meta.json` 与 `index.json` → 从目标库 catalog 读取列定义 → 校验目标表列的数量、映射与类型兼容性 → 按 `target/<target_table>/meta.json.columns[]` 的 `source`/`name` 对应关系逐列解码、执行 `convert` 转换函数并转换类型 → 从 CSV 第一行开始写入目标库。CSV 无表头，任何一行字段数与源 `meta.json.columns[]` 不一致均拒绝导入。目标库实际类型与源类型不同，由导入模块显式转换，不交给连接层猜测。目标库已有默认值、额外列、主键与约束也由导入模块处理。
 
-**导入流程**：读取 manifest → 校验格式版本和文件校验和 → 校验目标表列的数量、名称/映射与类型兼容性 → 从 CSV 第一行开始按清单列顺序逐列解码和转换 → 写入目标库。CSV 无表头，任何一行字段数与 manifest 不一致均拒绝导入。目标库实际类型与源类型不同，由导入模块显式转换，不交给连接层猜测。目标库已有默认值、额外列、主键与约束也由导入模块处理。
+**类型信息的获取**：`driver-api` 仍不承担通用 schema 反射。导出/导入模块通过数据库特定查询读取 catalog，不静默按 CSV 内容猜测。
 
-**类型信息的获取**：`driver-api` 仍不承担通用 schema 反射。导出/导入模块可通过数据库特定查询获取结构，或由用户提供显式 schema；优先在导出时自动获取并固化到 manifest，避免导入时完全依赖人工描述。若一期不做自动获取，则必须先支持用户提供清单，不能静默按 CSV 内容猜测。
-
-**格式兼容策略**：manifest 是格式契约；版本不兼容、缺字段、类型不匹配、校验和不符时拒绝导入。不要自动把无法识别的字符串当文本，也不要自动截断超长值。
+**格式兼容策略**：不做格式版本与跨版本兼容层；字段缺失、类型不匹配时拒绝导入，不自动把无法识别的字符串当文本，也不自动截断超长值。
 
 **明确不做（一期）**：SQL DSL / 查询构建器、参数绑定与占位符改写、Schema 元数据反射、嵌套事务与 savepoint、连接池参数抽象、语句自动拆分与方言改写、任何迁移语义（版本号/校验和/记录表）。
 
@@ -273,7 +265,7 @@ pub trait MigrationDialect: Send + Sync {
 **原则**：SQL 原文直通不等于所有 SQL 都散落在业务代码或交给用户配置。需要按职责分三类：
 
 1. **连接级能力探测**：由 driver 内部完成，对上层暴露结构化结果。例如 MySQL 读取 `@@SESSION.max_allowed_packet`，上层得到 `max_statement_bytes`；事务能力、数据库版本等也由 driver 查询或直接提供。用户无需编写这些 SQL，driver 不暴露原始查询过程。
-2. **数据格式/结构信息**：通过独立、可选的通用结构接口提供，例如 `SchemaInspector` 返回表、列、类型、可空性等。它不包含迁移语义，供导出/导入模块生成 manifest。该接口是否进入一期、是否先由用户提供 schema，单独确认；不能让 `driver-api` 承诺尚未实现的通用元数据能力。
+2. **数据格式/结构信息**：通过独立、可选的通用 catalog 探测接口提供，例如 `SchemaInspector` 返回表、列、类型、可空性、主键与估算信息等。它不包含迁移语义，供导出/导入模块实时读取结构并生成每表的 `meta.json`。该接口是否进入一期、是否先由用户提供 schema，单独确认；不能让 `driver-api` 承诺尚未实现的通用元数据能力。
 3. **迁移专属 SQL**：记录表 DDL、加锁、状态读写等属于迁移方言适配层，不能塞进通用 driver-api，也不能混入数据库无关的迁移引擎。`modules/migration` 定义 `MigrationDialect` 契约与核心流程，`adapters/migration/` 为 PostgreSQL/MySQL 各提供一份实现，SQL 作为常量按数据库集中放在各自实现中、随版本测试：
 
 ```text
@@ -410,7 +402,7 @@ password: "change-me"
 
 - CLI 使用 `--config <path>` 指定配置文件；不提供 `--environment`，也不读取默认环境；
 - 配置文件不存在、缺少必填连接字段、重复 YAML 键、未知字段、错误类型、非法端口、空密码均明确报错；未知顶层字段同样拒绝，不使用通用版本号字段；
-- 密码直接读取 `password` 字段，一期不做 `${ENV_NAME}` 等占位符展开；禁止把密码写入日志、错误或调试输出；
+- 密码直接读取 `password` 字段，一期不做 `${ENV_NAME}` 等占位符展开；禁止把密码写入日志、错误或调试输出；落盘到 `work_dir/index.json` 时须内部加密为密文（`enc:AES-GCM:<base64>`），密钥由工具内部管理、不写入 `work_dir`，连接时自动解密；
 - 生产与开发通过部署流程提供不同路径下的 `xxx.conn.yaml`，不允许工具自动回退或切换配置文件；
 - 包含真实密码的配置文件不得提交到 Git，应通过部署密钥、受限文件权限或秘密管理系统保护；示例文件只保留占位密码；
 - **TLS 始终开启并验证服务器证书**，不提供 `tls` 配置段、关闭开关或跳过证书验证选项；数据库未启用 TLS 时连接失败；
@@ -433,8 +425,8 @@ password: "change-me"
 | `mapping` | `column` | 列名映射规则列表，每项形如 `源表.源列 -> 目标列名或函数` |
 | `mapping` | `value` | 值转换规则列表，每项形如 `源表.源列.源类型 -> @函数名(入参)` |
 | 顶层 | `worker_count` | 唯一并发数，取代原 `max_concurrent_tables` 与 `max_concurrent_batches` |
-| 顶层 | `work_dir` | 可选，迁移工作目录，存放 meta 信息、index 配置、导出缓存、进度与统计信息等；相对路径以本配置文件所在目录为基准，省略时默认与执行的配置文件同级 |
-| 顶层 | `auto_delete_cache` | 可选，导入成功后是否自动删除导出缓存（CSV / manifest）；默认 `false`（保留）；统计信息始终保留 |
+| 顶层 | `work_dir` | 可选，迁移工作目录，存放 `index.json`、CSV 导出缓存、进度与统计信息等；相对路径以本配置文件所在目录为基准，省略时默认与执行的配置文件同级 |
+| 顶层 | `auto_delete_cache` | 可选，导入成功后是否自动删除导出缓存（仅 CSV）；默认 `false`（保留）；源 `meta.json` / `status.json`、`target/*/meta.json`、`target/*/status.json`、`result/` 与 `log/` 始终保留 |
 | 顶层 | `create_table` | 可选，目标表不存在时是否自动创建（含索引）；默认 `true`；目标表已存在则报错 |
 | 顶层 | `truncate_table` | 可选，导入前是否先 `TRUNCATE` 目标表；默认 `false`（不清空）；开启后目标表原有数据会被清空且不可回滚 |
 
@@ -443,7 +435,7 @@ password: "change-me"
 - **批量大小自动决定**：`batch_size` 不写入配置，由表元信息（如行数、列宽/平均行大小、目标库包大小限制等）自动计算并在运行时调整；具体计算策略属于数据迁移模块内部实现，不进入 `driver-api`。
 - **失败即停**：不提供 `on_failure` 开关，失败时默认立即停止，不预设 `skip` / `continue` 等模式。
 - **记住当前进度**：失败停止后记录已完成的表与批次进度，再次运行时从断点继续，避免重复迁移已完成数据；进度记录的存储位置、粒度和续跑校验规则待后续单独定义；
-- **工作目录**：迁移过程生成的内容（meta 信息、index 配置、CSV 缓存、manifest、进度与统计信息等）统一写入 `work_dir`，省略时默认与执行的迁移配置文件同级；目录不存在时自动创建，具体目录结构待后续单独定义。
+- **工作目录**：迁移过程生成的内容（`index.json`、CSV 缓存、进度、统计结果与 worker 日志等）统一写入 `work_dir`，省略时默认与执行的迁移配置文件同级；目录不存在时自动创建，具体目录结构见 3.12.1。`index.json` 落盘完整连接信息（密码内部加密）、上述任务配置字段的 `task` 快照与 `dirs` 目录命名映射（名字 → 固定功能目录路径，不枚举表子目录、不含具体文件），续跑时自包含、不依赖原 yaml 文件。
 
 **规则 DSL（来自用户提供的配置示意）**：
 
@@ -474,7 +466,7 @@ mapping:
 
 - `source.tables` 是本次迁移的表白名单；`"*"` 表示全部表，具体表名可与其并存；
 - 目标表、目标列和值转换仅由 `mapping` 决定；不再使用上一版结构化的 `mapping.tables[].columns`；
-- 源/目标连接配置可以指向不同数据库类型；类型转换与编码规则仍遵循 manifest 与上层数据模块约定；
+- 源/目标连接配置可以指向不同数据库类型；字段映射与值转换遵循 `target/<target_table>/meta.json`，源列类型与可空性遵循 `source/<source_table>/meta.json`，目标端列类型从 catalog 实时读取；
 - `worker_count` 是全局唯一的并发参数，不区分表级并发与批次并发；其调度粒度与事务语义待后续单独讨论；
 - 批量大小、失败即停与进度记忆采用上述默认语义，不通过配置文件调节。
 
@@ -490,29 +482,29 @@ mapping:
 | --- | --- | --- |
 | 1. 配置加载与校验 | 读取迁移配置、解析 `mapping` 规则与 `work_dir`；校验字段、路径、未知字段、非法模式与未定义函数 | 校验不通过直接退出，不建立数据库连接 |
 | 2. 连接检查 | 按 `source.connect`、`target.connect` 建立并校验两端连接（含 TLS 与能力探测） | 任意一端失败立即报错退出 |
-| 3. 元信息读取与初始化 | 使用预置 adapter 读取源/目标 meta 信息，在工作目录创建 meta 信息、index 配置信息（具体目录结构待定） | 读取失败报错退出 |
-| 4. 任务初始化 | 结合迁移配置与 meta 信息生成最终任务计划（表清单、表/列映射、值转换规则、目标表结构校验） | 计划非法报错退出 |
-| 5. 并发执行 | 按 `worker_count` 异步创建队列，每个 worker 独占处理一张表；单表内按 meta 的全字段长度与 SQL packet 限制计算合理 `batch_size`，逐批迁移 | 默认立即停止；记录已完成进度 |
+| 3. catalog 读取与初始化 | 使用预置 adapter 读取源/目标 catalog（列定义、主键、行数估算、平均行宽），在工作目录创建 `index.json`（两端完整连接信息，密码内部加密、yaml 任务配置快照与 `dirs` 目录命名映射）与每表 `source/<source_table>/meta.json`（具体目录结构见 3.12.1） | 读取失败报错退出 |
+| 4. 任务初始化 | 结合迁移配置与 catalog 信息生成最终任务计划（表清单、表/列映射、值转换规则、目标表结构校验），落盘 `source/<source_table>/status.json`、`target/<target_table>/meta.json`、初始 `target/<target_table>/status.json`、`result/tables.json` 与 `log/` 目录 | 计划非法报错退出 |
+| 5. 并发执行 | 按 `worker_count` 异步创建队列，每个 worker 独占处理一张表；单表内按源 `meta.json` 的 `avg_row_bytes` 与 SQL packet 限制计算合理 `batch_size`，逐批迁移 | 默认立即停止；记录已完成进度 |
 | 6. 进度与重试 | 迁移过程中记录任务进度 / offset；按数据库行顺序顺序操作；失败后可重试并从断点继续 | 进度需与已提交数据保持一致 |
 
 **待确认问题（本轮提出）**：
 
-1. **顺序读取的排序键与一致性（待拍板）**：
-   - **排序键来源**：是否按「主键优先 → 唯一非空索引兜底 → 都没有则拒绝迁移」自动选择；是否允许配置按表显式指定排序键？
-   - **键类型限制**：单列自增主键最理想；复合主键需元组比较（MySQL / PostgreSQL 的语法与优化表现有差异）；UUID 等非单调键无法用高低水位界定快照。一期是否只支持「单列、非空、有索引」的排序键？
-   - **分页方式**：采用游标分页（keyset，`WHERE key > last_key ORDER BY key LIMIT batch_size`）替代 `OFFSET`，进度锚点记录最后一条排序键值而非数值 offset。
+1. **顺序读取的索引键与一致性（v0.48 已定稿，见 3.12.1）**：
+   - **索引键来源**：阶段 3 直接从源库 catalog 探测主键，写入该表 `source/<source_table>/meta.json` 的 `index_key`，不提供按表显式指定；无主键的表在初始化校验阶段直接报错退出，要求人工补建主键。
+   - **键类型**：支持单列与多字段联合主键；多字段按字典序元组比较，SQL 展开为 `(c1 > ?) OR (c1 = ? AND c2 > ?) ...` 以命中同序复合索引；不要求单调性（UUID 等键在全表只读同步下同样可用）。
+   - **分页方式**：游标分页（keyset，`WHERE key > last_key ORDER BY key LIMIT batch_size`）替代 `OFFSET`，进度锚点记录最后一条索引键值（统一为字符串数组，单列即单元素数组）而非数值 offset。
    - **迁移期间源端写入（已确认）**：不做增量同步 / CDC，也不处理迁移期间的源端增量变更。单次迁移按**源表在迁移期间只读/停写**约定执行，由调用方在维护窗口或保证无写入的前提下运行；工具在启动阶段给出该前提提示，不承诺并发写入下的数据一致性。持续追增量属于后续独立能力。
 2. **`batch_size` 计算依据**：若按列定义的最大长度（如 `TEXT`、`VARCHAR(65535)`）估算，单表可能算出极小的批次甚至 1 行/批。是否改为「实际行宽采样 + 目标库 packet 限制 + 语句开销余量」综合计算？MySQL 的 packet 限制自动探测，PostgreSQL 无对应固定参数时使用内部兜底值。
 3. **并发下的失败即停**：多个 worker 并行处理不同表时，某张表失败，其他在途 worker 是立即取消还是等待当前批次结束？已提交批次不回滚，未完成表的状态如何标记？
-4. **进度与重试一致性**：若目标库写入成功但进度尚未落盘，重试会造成重复写入（主键冲突）。进度记录存放于何处、何时更新（每批提交后）、重试时是续跑还是覆盖，需要定规则；目标端写入是否要求幂等（如 `UPSERT` 或先清批次）？
-5. **“index 配置信息”的含义**：阶段 3 在 `work_dir` 创建的 index 配置信息，具体指元数据索引文件（表→列→缓存文件映射），还是数据库索引信息？
-6. **meta 读取的归属与内容**：阶段 3 的“预置 adapter”是否对应此前约定的 `SchemaInspector`（由 driver 实现，还是独立的 meta adapter）？meta 需要包含哪些信息才能支撑 batch 计算、字段映射校验与顺序分页（主键/唯一键、行数估算、平均行宽、列类型/长度/可空性、字符集）？
+4. **进度与重试一致性（v0.63 调整，见 3.12.1）**：源侧导出状态与 offset 放在与 CSV 同级的 `source/<source_table>/status.json`，目标侧导入状态与 offset 按表放在 `target/<target_table>/status.json`，均仅记录已完成片段；导入直接 INSERT、不做 UPSERT；续跑首个片段在同事务内按本批唯一键 DELETE 后 INSERT 完成对齐，后续直接 INSERT。
+5. **“index 配置信息”的含义（v0.64 调整）**：根目录 `index.json` 保存源/目标端完整连接信息（密码内部加密）与 yaml 任务配置快照（`task` 段），不定义解析后的表结构；源侧字段/类型/可空/索引键落到 `source/<source_table>/meta.json`，目标侧表/列映射与值转换函数落到 `target/<target_table>/meta.json`。
+6. **catalog 探测的归属与内容**：阶段 3 的“预置 adapter”是否对应此前约定的 `SchemaInspector`（由 driver 实现，还是独立的 catalog adapter）？需要探测哪些信息才能支撑 batch 计算与字段映射校验（行数估算、平均行宽、列类型/长度/可空性、字符集、主键）；是否由同一 adapter 承担？
 
-**数据流向（已确认）**：采用**两阶段落盘**，不考虑直连流式写入。导出阶段按批读源库并写入 `work_dir` 下的 `data.csv` + `manifest.json`，导出完成后自动触发导入阶段，按 CSV 行序写入目标库；用户感知上仍是一条命令。
+**数据流向（已确认）**：采用**两阶段落盘**，不考虑直连流式写入。导出阶段按批读源库并写入 `work_dir/source/<source_table>/000000001.csv` 等 CSV 文件（不生成 manifest），导出完成后自动触发导入阶段，按 CSV 行序与 `target/<target_table>/meta.json` 的映射/转换写入目标库；用户感知上仍是一条命令。
 
-- **导出缓存清理策略**：由 `auto_delete_cache` 控制，默认 `false`，即导入成功后**保留**导出的 CSV / manifest 缓存；设为 `true` 时在导入成功后自动删除缓存。
-- **迁移统计信息始终保留**：无论导出缓存是否删除，都保留迁移统计信息，至少包含**统计表**、**数据范围**、**总条数**；统计信息的具体文件格式与字段布局随工作目录结构一并确定。
-- 阶段 5 对应拆成 **5a 导出**（按 worker 独占表，按游标分页分批写 CSV，记录导出 offset）与 **5b 导入**（按 CSV 行序批量写目标库，记录导入行号进度），失败重试按所处阶段分别处理；导入成功并清理导出缓存后，统计信息仍可查。
+- **导出缓存清理策略**：由 `auto_delete_cache` 控制，默认 `false`，即导入成功后**保留**导出的 CSV 缓存；设为 `true` 时在导入成功后仅删除该表 `[0-9]{9}.csv` 与 `.tmp`，**保留 `source/<source_table>/meta.json`、`source/<source_table>/status.json` 与 `target/<target_table>/meta.json`**。
+- **迁移统计信息始终保留**：无论导出缓存是否删除，都保留 `result/` 下的 `result/tables.json`（全部待迁移表名）与按表拆分的 `result/<source_table>.json`，每表仅统计条数、完成时间、总数据量、耗时与状态；具体格式见 3.12.1。
+- 阶段 5 对应拆成 **5a 导出**（按 worker 独占表，按游标分页顺序分批写 CSV，每写完一个文件后记录导出 offset）与 **5b 导入**（按 CSV 行序顺序批量写目标库，每批提交后记录导入行号进度），失败重试按所处阶段分别处理；导入成功并清理导出缓存后，统计信息仍可查。
 - **目标表创建**：由 `create_table` 控制，默认 `true`。导入前若目标表不存在，则依据源表结构创建目标表并**连同索引一起创建**；若目标表已存在则报错退出。设为 `false` 时要求目标表已存在。
 - **导入前清空目标表**：由 `truncate_table` 控制，默认 `false`。开启时，仅在**全新导入**（非续跑）开始时对目标表执行一次 `TRUNCATE TABLE`，随后按 CSV 行序写入；**续跑时不再 TRUNCATE**。不清空时直接追加写入，若目标表已有同主键数据会失败。外键约束由使用方自行解决，工具不做级联；默认 `false` 即为保护，不额外做二次确认。
 
@@ -520,103 +512,113 @@ mapping:
 
 1. `create_table: true` 且目标表已存在 → 报错。若要向已有表导入并先清空，需显式设 `create_table: false` + `truncate_table: true`。是否接受这一组合规则？
 2. **不采用「自动删除表再重建」（DROP + CREATE）**：DDL 隐式提交、不可回滚，且会破坏外键引用、权限、序列/自增等附属对象，风险与实现成本都高于当前方案；`create_table` 按「不存在则创建（含索引）、存在则报错」实现更安全。
-3. **跨库建表与索引转换**：MySQL → PostgreSQL 时，表结构与索引 DDL 不能原样复制，需做源表 DDL 到目标方言的转换（类型映射、自增/序列、索引语法、字符集等）。该能力影响 meta 信息内容与一期范围，需单独确认支持的索引范围（主键、唯一索引、普通索引、外键）。
+3. **跨库建表与索引转换**：MySQL → PostgreSQL 时，表结构与索引 DDL 不能原样复制，需做源表 DDL 到目标方言的转换（类型映射、自增/序列、索引语法、字符集等）。目前从源库 catalog 探测主键并落到 `source/<source_table>/meta.json` 的 `index_key`，源列类型/可空性也落在该文件，目标表/列映射与值转换函数落到 `target/<target_table>/meta.json`，目标端其余列定义与索引不落盘；是否复制唯一索引/普通索引（外键不做）待单独确认，扩展时只需补探测与 DDL 生成逻辑，不改 `work_dir` 格式。
 
-### 3.12.1 工作目录结构、进度与统计（v0.43 建议草案，待确认）
+### 3.12.1 工作目录结构、进度与统计（v0.43 提案，v0.69 通用模板草案）
 
-本节针对 3.12 待确认问题中的「工作目录内容」「进度与重试一致性」「index 配置信息含义」「统计信息格式」给出一组配套提案；须整体确认后再回写为已确认，未涉及的问题（排序键、batch_size、meta adapter 归属、跨库 DDL 转换）仍按原待确认项保留。
+工作目录结构、命名、文件职责、续跑校验、索引键自动捕捉、导入与强制关闭恢复、统计信息格式已收敛为通用模板草案；「并发失败即停」执行语义仍按 v0.43 提案待确认，未涉及的问题（batch_size、catalog 探测归属、跨库 DDL 转换）仍按原待确认项保留。
 
-#### 任务隔离与目录结构
+#### 目录结构（v0.69 草案：无哈希/指纹/版本号，字段信息不冗余）
 
-`work_dir` 下按**任务**建子目录，避免不同迁移任务共用 `work_dir` 时互相覆盖。任务目录名必须稳定可复现，才能支持续跑：
+`work_dir` 直接对应**一次迁移任务**，其下不再建任务/migration 子目录；不同任务使用各自的 `work_dir`（省略配置时默认与执行的配置文件同级）。续跑由 `index.json`、各表 `source/<source_table>/meta.json`、`source/<source_table>/status.json`、`target/<target_table>/meta.json` 与 `target/<target_table>/status.json` 直接判断，不使用配置哈希、连接指纹或任务 ID 哈希。
 
-```text
-task_id = <配置文件主名>-<规范化配置内容的 SHA-256 前 8 位>
-```
-
-- 同一配置文件内容不变 → `task_id` 不变 → 再次运行自动识别为续跑；
-- 配置内容变化（表清单、mapping、连接指向等）→ `task_id` 变化 → 视为新任务，不复用旧缓存与进度；旧任务目录保留，不自动删除。
+**模板原则**：固定格式一次定死，不含 `format_version` / `tool_version` 等版本号，不提供跨版本兼容层；所有时间字段统一 `YYYY-MM-dd HH:mm:ss`；表与字段信息全局不冗余，每个事实只有一个权威落点；后续格式变更直接改模板。
 
 ```text
 work_dir/
-└── <task_id>/
-    ├── task.json                  # 任务元数据：配置哈希、连接指纹、配置快照、本任务创建的表清单、状态
-    ├── meta/
-    │   ├── source.schema.json     # 源端表结构元数据（列、类型、可空、主键/唯一索引、行数估算、平均行宽、字符集）
-    │   └── target.schema.json     # 目标端表结构元数据
-    ├── index/
-    │   └── tables.json            # 元数据索引：表 -> 列映射 -> 导出缓存文件与批次映射
-    ├── export/
-    │   └── <table_id>/
-    │       ├── manifest.json      # 该表的数据清单（列名、顺序、类型、编码、校验和等）
-    │       └── part-000001.csv    # 分批导出的数据文件，无表头
-    ├── progress/
-    │   ├── state.json             # 任务级与表级进度锚点（原子替换更新）
-    │   └── journal.ndjson         # 追加式事件日志：批次提交、失败、重启，用于诊断与核对
-    └── stats/
-        └── summary.json           # 始终保留的统计信息
+├── index.json                    # 完整连接信息（密码加密）+ yaml 任务配置快照 + dirs 目录命名映射
+├── source/
+│   └── <source_table>/           # 目录名 = 安全转义后的源表名
+│       ├── meta.json             # 源字段/类型/可空、index_key、估算信息
+│       ├── status.json           # 源侧导出状态与 offset（与 CSV 同级）
+│       └── 000000001.csv         # 9 位数字递增、顺序分批导出的数据文件，无表头
+├── target/
+│   └── <target_table>/               # 目录名 = 安全转义后的目标表名
+│       ├── meta.json                 # 映射信息：source（源表名）、目标列 columns[] 与 convert
+│       └── status.json               # 目标侧导入状态与 offset（worker 独占写，无全局锁）
+├── result/
+│   ├── tables.json                   # 全部需要迁移的源表名列表
+│   └── <source_table>.json           # 每表一份统计 JSON（始终保留）
+└── log/
+    ├── worker0.log                   # worker 0 独占日志，超过 10 MiB 滚动到 worker0.1.log 等
+    └── worker1.log                   # worker 1 独占日志
 ```
 
-- `<table_id>` 由表名经安全文件名编码生成，避免特殊字符或大小写冲突。
-- **「index 配置信息」的含义（回应待确认 5）**：建议明确为 `index/tables.json` 这一元数据索引文件，负责表/列到导出缓存文件与批次的映射；数据库自身的索引信息归入 `meta/*.schema.json`，两者不混用。
-- `meta/*.schema.json` 由后续确认的 meta 读取机制产出，具体字段与归属仍见待确认 6；此处只约定落盘位置。
+- `<source_table>` / `<target_table>` 分别为源表名、目标表名直接作 `source/` 与 `target/` 的子目录名，仅对非 `[A-Za-z0-9_-]` 字符做 `_XX` 字节转义；转义后若重名则报错处理，不加哈希后缀。两侧目录内文件名统一为 `meta.json` 与 `status.json`（源侧另有 `[0-9]{9}.csv`）。
+- **唯一权威落点**：
+  - `index.json` 在连接检查阶段一次写入、后续只读，包含 `source` / `target` 两端完整连接信息（`driver`、`host`、`port`、`database`、`username`、`password`、`max_connections`；`database` 为迁移配置覆盖后的实际值，`password` 存工具内部加密后的密文 `enc:AES-GCM:<base64>`、密钥由工具内部管理且不写入 `work_dir`，连接时自动解密，日志与错误不输出明文）、`task` 段的 yaml 任务配置快照（`tables`、`mapping.table` / `mapping.column` / `mapping.value`、`worker_count`、`auto_delete_cache`、`create_table`、`truncate_table`；`work_dir` 由 `index.json` 所在目录推导，不重复落盘），以及 `dirs`（按用途命名的目录映射，键为固定功能目录名 `source` / `target` / `result` / `log`，值为相对 `work_dir` 的目录路径，调用方通过 `index.json.dirs.<名字>` 访问；不枚举 `table1` 等按表生成的子目录、不记录任何具体文件）；不定义解析后的表结构，续跑自包含、不再依赖原 yaml 文件；
+  - `source/<source_table>/meta.json` 在任务计划阶段一次写入、后续只读，保存自动捕捉的 `index_key`、`row_estimate`、`avg_row_bytes` 与 `columns[]`（每项含 `name`、`type`、`nullable`，数组顺序即 CSV 列序）；不记录表名与映射；
+  - `source/<source_table>/status.json` 在计划阶段创建（初始 `pending`），按批原子更新，保存源侧导出状态与 offset（`status`、`create_at`、`updated_at`、`last_csv_file`、`last_csv_line`、`last_key`、`last_error`），与 CSV 同级；
+  - `target/<target_table>/meta.json` 在任务计划阶段一次写入、后续只读，保存 `source`（源表名，指向 `source/<source_table>/`）与 `columns[]`（每项含 `name` 目标列名、`source` 源列名，按需含 `convert` 值转换函数，如 `@trim()`）；不记录类型与可空性；
+  - `source/<source_table>/[0-9]{9}.csv` 是导出缓存的全部内容，不单独记录字节数、行数或 SHA-256；
+  - 目标端列定义、主键与索引不落盘，在导入/建表时实时从目标库 catalog 读取；
+  - 目标侧导入状态按表写在 `target/<target_table>/status.json`（字段布局同 `status.json`），任务级状态由各表两份状态推导，不单独落盘；
+  - `result/tables.json` 在计划阶段建立，仅记录全部需要迁移的源表名数组，不记录统计数值、路径或映射；
+  - `result/<source_table>.json` 在计划阶段建立初始 `pending`，按表记录 `rows`、`finished_at`、`total_bytes`、`duration_seconds`、`status` 五项统计，由该表 worker 独占写，任务级总统计由各表文件推导、不单独落盘；
+  - `log/worker<N>[.<seq>].log` 由每个 worker 独占追加写（`N` 从 0 起，对应 `worker_count` 个 worker），`worker0` 开头，单文件达到 10 MiB（10 × 1024 × 1024 字节）后滚动到 `worker<N>.1.log`、`worker<N>.2.log` …，续跑时从最大序号文件继续追加、不覆盖历史日志；日志不输出明文密码，不受 `auto_delete_cache` 影响。
+- **表清单来源**：全新任务由 `source.tables` 结合 `mapping` 规则与 catalog 解析，落盘 `result/tables.json`（全部需要迁移的源表名）、源 `meta.json` 与 `target/<target_table>/meta.json`；续跑时以 `source/*/meta.json` 枚举本任务已接管的全部表，以 `target/*/meta.json` 的 `source` 字段核对表映射，不依赖 `index.json.task.tables`（配置白名单）。
+- 写入中的临时文件统一带 `.tmp` 后缀，续跑启动时清理；所有索引键锚点统一为字符串数组（单列即单元素数组）。
+- CSV 固定契约：UTF-8 无 BOM、LF 换行、无表头、逗号分隔、标准 CSV 引号转义、SQL NULL 为 `\N`；列顺序由同级源 `meta.json.columns[].name` 决定，解码方式结合源列类型与目标库 catalog 的列类型处理，值转换由目标 `meta.json.columns[].convert` 指定。
+- **「index 配置信息」的含义（回应待确认 5）**：明确为根目录的 `index.json`，负责两端完整连接信息（密码加密落盘）、yaml 任务配置快照与 `dirs` 目录命名映射（名字 → 固定功能目录路径，不枚举表子目录、不含具体文件）；源字段/类型/可空/索引键归 `source/<table>/meta.json`，目标表/列映射与值转换函数归 `target/<target_table>/meta.json`，解析后的实际表清单由 `source/*/meta.json` 枚举，全部待迁移表名另记于 `result/tables.json`。
+- catalog 探测接口归属仍见待确认 6；此处只约定 `work_dir` 的落盘内容。
+- 完整文件模板与实例见 [`examples/workdir-sample/`](../examples/workdir-sample/README.md)。
 
-#### 进度粒度与一致性规则（回应待确认 4）
+#### 索引键自动捕捉与无主键处理（v0.48 提案）
 
-采用「**先提交数据、后原子落盘进度**」+「**目标端批次幂等写入**」的组合，覆盖两者之间的崩溃窗口：
+- **自动捕捉**：阶段 3 直接从源库 catalog 探测每张表的主键，选中后以字段名数组写入该表 `source/<source_table>/meta.json` 的 `index_key`；不提供按表显式指定。
+- **自动适配 offset 规则**：单列用 `WHERE key > last_key ORDER BY key LIMIT batch_size`；**支持多字段联合主键**，按字典序元组比较并展开为 `(c1 > ?) OR (c1 = ? AND c2 > ?) ...`，以命中同序复合索引，避开 MySQL / PostgreSQL 行构造器语法与优化器差异；不要求键单调（UUID 等键在全表只读同步下同样可用）。
+- **锚点统一为字符串数组**：`source/<source_table>/status.json` 与 `target/<target_table>/status.json` 的 `last_key` 均为数组，单列即单元素数组，避免大整数精度丢失与单/复合两套格式。
+- **无主键则校验退出**：若某源表无主键，该表在任务初始化校验阶段直接报错退出（不生成其导出计划），要求人工在源表补建主键后重试；不做无主键降级路径。
 
-1. **写入顺序**：每批导入在目标端以单条事务提交 → 提交成功后立即原子更新 `progress/state.json`（写临时文件 + fsync + rename）→ 追加一条 journal 事件。
-2. **崩溃窗口兜底**：若目标端已提交但进度未落盘，重试会重放该批。目标端须按排序键做 **UPSERT**（同键覆盖、无键插入），使重复写入结果一致；因此目标表需有唯一键（主键或映射后唯一索引）。若目标表无唯一键，则无法保证续跑幂等，必须报错并要求人工处理或在全新导入下启用 `truncate_table: true` 重来。
-3. **进度锚点**：游标分页下记录**最后一条排序键值**而非数值 offset；`state.json` 按表维护 `status`、`export_last_key`、`import_last_csv_line`、`import_last_key`、`committed_batches`。
-4. **状态层级**：任务级 `Running / Exporting / Importing / Completed / Failed`；表级 `Pending / Exporting / Exported / Importing / Completed / Failed`。
-5. **续跑校验**（不满足则拒绝续跑并明确报错）：
-   - `task.json` 的配置哈希、源/目标连接指纹（driver/host/port/database，不含密码）与当前配置一致；
-   - 导出 CSV 与 manifest 的 SHA-256 与 `index/tables.json` 记录一致，缺失或被改动的表拒绝复用缓存；
-   - `state.json` 与 `journal.ndjson` 末尾记录一致。
-6. **续跑与建表/清空规则的衔接（重要修正）**：3.12 已确认 `create_table: true` 时目标表已存在则报错、续跑不重复 TRUNCATE。为兼容续跑，`task.json` 记录**本任务创建过的目标表清单**：续跑时对这些表放行，其余已存在表仍按原规则报错；`truncate_table` 仅在全新导入（任务首次进入导入阶段）执行一次。
-7. **并发失败即停（回应待确认 3）**：worker 独占表，进度按表独立加锁更新；某表失败时立即停止派发新表，其余在途 worker 在**当前批次结束**后停止（不中断半个批次，避免 CSV 半行或悬挂事务）。已提交批次保留进度，未完成表保持 `Pending` / `Failed`，下次运行从断点续跑。
-8. **续跑入口**：不新增 CLI 参数；重复执行同一迁移命令即自动检测 `task_id` 并续跑，启动时打印任务状态、已完成表数与断点信息。
+#### 进度粒度、顺序执行与强制关闭恢复（回应待确认 4，v0.49 草案）
+
+采用「**按顺序执行、先写文件/提交数据、后原子落盘进度**」+「**续跑首个片段对齐**」的组合，覆盖两者之间的崩溃窗口：
+
+1. **顺序执行与写入顺序**：单表内导出按 `000000001.csv`、`000000002.csv` … 顺序进行；每写完一个 CSV 文件（`tmp → fsync → rename` 成功）才原子更新同级的 `source/<source_table>/status.json`。导入同样按文件编号顺序进行：单批在目标端以单条事务提交 → 提交成功后立即原子更新 `target/<target_table>/status.json`。**CSV 写入失败则不更新状态**（下次从该 offset 重导该文件）；不写共享状态文件、不追加全局事件日志。
+2. **直接 INSERT，不做 UPSERT**：目标表已有同主键数据时报错，保持 3.12 已确认的「不清空时已有同主键数据会失败」保护语义；不做 UPSERT 静默覆盖。
+3. **续跑首个片段对齐**：两份状态文件只记录已完成的片段，续跑必然从下一个片段开始；该片段在目标端可能已提交但进度未落盘（此窗口最多影响一个批次）。仅续跑模式下对该片段做一次「同事务内按本批唯一键 DELETE → INSERT」（或先试 INSERT、冲突则同事务删后插）；一旦成功即表示进度与数据对齐，后续片段全部直接 INSERT。全新导入仍直接 INSERT，冲突报错。
+4. **状态结构与错误点**：`source/<source_table>/status.json` 与 `target/<target_table>/status.json` 采用相同结构，记录 `status`、`create_at`（状态文件创建时间，计划阶段建立初始 `pending` 时写入、后续原子更新不再改动）、`updated_at`（最近一次状态更新时间）、`last_csv_file`（最后一个已完成 CSV 的文件）、`last_csv_line`（累计行数/offset）、`last_key`（最后一条索引键值数组）；不再记录 `committed_batches` 等可由 `last_csv_file` 推导的冗余字段。`last_csv_file` 的基准按所处目录区分：源侧 `source/<source_table>/status.json` 与 CSV 同级，记相对本表目录的文件名（如 `000000001.csv`）；目标侧 `target/<target_table>/status.json` 记相对 `work_dir` 的路径（如 `source/table1/000000001.csv`）。失败时由所属阶段的文件在 `last_error` 记录 `part`、`csv_line`、`message`、`at`（时间统一 `YYYY-MM-dd HH:mm:ss`），配合对应 offset 即可定位断在哪个阶段（导出看 `status.json`，导入看 `target/<target_table>/status.json`）、哪一批、CSV 第几行与哪个索引键之后；成功时 `last_error` 置为 `null`。
+5. **状态层级**：任务级 `Running / Exporting / Importing / Completed / Failed` 由各表状态推导（全部 `Completed` → `Completed`，任一 `Failed` → `Failed`，否则运行中），不单独落盘；源侧 `status` 取 `pending / exporting / exported / failed`，目标侧 `status` 取 `pending / importing / completed / failed`，表级 `Pending / Exporting / Exported / Importing / Completed / Failed` 由这两份 `status` 推导，不单独落盘顶层状态。
+6. **续跑校验**（不满足则拒绝续跑并明确报错；不做配置哈希、连接指纹或索引级哈希比对）：
+   - `index.json` 的 `source` / `target` 完整连接信息（密码解密后）与 `task` 配置与当前配置解析结果一致；
+   - 当前配置解析出的源表清单与 `source/*/meta.json` 一致，目标表/列映射与值转换函数与 `target/*/meta.json` 一致；
+   - 不校验 CSV 的字节数或 SHA-256，复用导出缓存时按 `source/<source_table>/status.json` 的 `last_csv_file`（相对本表目录的文件名）与 `last_csv_line` 对齐磁盘上该文件的存在性与累计行数；
+   - 各表 `source/<source_table>/status.json` 与 `target/<target_table>/status.json` 的锚点有效（如导入 `last_csv_line` 不超过已完成批次的累计行数）。
+7. **强制关闭（kill -9 / 断电）恢复**：导出阶段以 `source/<table>/status.json` 的 offset 为准——启动时清理 `.tmp` 临时文件，若存在「CSV 已 rename 但状态未更新」的最后一个文件，直接按 `status.json` 的 `last_key` 覆盖重导该文件，无需核对校验和；导入阶段以 `target/<target_table>/status.json` 为准，未落盘状态的已提交批次最多一个，由第 3 条「首个片段对齐」覆盖；`result/<source_table>.json` 若停在半路或已完成但统计未落盘，按两份 `status.json` 与 CSV 重新汇总覆盖；`result/tables.json`（表名列表）与 `index.json.dirs`（目录命名映射）同步校正。因此中途强制关闭后重复执行同一命令即可继续。
+8. **续跑与建表/清空规则的衔接（重要修正）**：3.12 已确认 `create_table: true` 时目标表已存在则报错、续跑不重复 TRUNCATE。计划阶段即为每张表创建 `source/<source_table>/meta.json`、`source/<source_table>/status.json`（初始 `status = pending`，写入 `create_at`）、`target/<target_table>/meta.json` 与 `target/<target_table>/status.json`（初始 `status = pending`，写入 `create_at`）、`result/<source_table>.json`（初始 `status = pending`）与 `result/tables.json`，以**源表目录与目标 meta 是否存在**判断本任务是否已接管该表：续跑时已有这两者的表跳过目标表存在性校验，尚未开始的表仍按原规则报错；`truncate_table` 仅在全新导入（任务首次进入导入阶段）执行一次。不再单列 `created_tables` 清单。
+9. **并发失败即停（回应待确认 3）**：`worker_count` 个 worker 独占不同表，`source/<source_table>/`、`target/<target_table>/`、`result/<source_table>.json` 与 `log/worker<N>[.<seq>].log` 均按表/按 worker 隔离、各自写自己的文件，无共享状态文件与全局锁；某表失败时立即停止派发新表，其余在途 worker 在**当前批次结束**后停止并把结果与错误点写入各自文件（不中断半个批次，避免 CSV 半行或悬挂事务）。已提交批次保留进度，未完成表保持 `Pending` / `Failed`，下次运行从断点续跑。
+10. **续跑入口**：不新增 CLI 参数；重复执行同一迁移命令即自动检测 `work_dir/index.json`、`source/*/meta.json`、`source/*/status.json`、`target/*/meta.json`、`target/*/status.json` 与 `result/tables.json` 并续跑，启动时打印任务状态、已完成表数与断点信息。
 
 #### 统计信息格式（始终保留，不受 `auto_delete_cache` 影响）
 
-`stats/summary.json` 在每批提交后增量更新、任务结束时定稿，至少包含已确认的「统计表、数据范围、总条数」：
+统计目录为 `result/`，包含 `result/tables.json`（仅记录全部需要迁移的源表名）与按源表拆分的 `result/<source_table>.json`（文件名即源表标识，内部不重复记录表名）：
+
+```json
+["table1", "table2", "orders"]
+```
+
+每表统计文件仅含五项：条数、完成时间、总数据量、耗时、状态：
 
 ```json
 {
-  "format_version": 1,
-  "task_id": "example-a1b2c3d4",
-  "started_at": "2026-12-29T20:00:00Z",
-  "finished_at": "2026-12-29T20:05:00Z",
-  "status": "completed",
-  "source": { "driver": "mysql", "host": "127.0.0.1", "database": "source_db" },
-  "target": { "driver": "postgres", "host": "127.0.0.1", "database": "target_db" },
-  "tables": [
-    {
-      "source_table": "table1",
-      "target_table": "t_table1",
-      "status": "completed",
-      "total_rows": 123456,
-      "exported_rows": 123456,
-      "imported_rows": 123456,
-      "batch_count": 42,
-      "data_range": {
-        "order_by": "id",
-        "min_key": "1",
-        "max_key": "123456",
-        "first_csv_line": 1,
-        "last_csv_line": 123456
-      },
-      "duration_ms": { "export": 12000, "import": 18000 }
-    }
-  ],
-  "totals": { "table_count": 3, "total_rows": 500000, "failed_rows": 0 }
+  "rows": 5,
+  "finished_at": "2026-12-29 21:00:12",
+  "total_bytes": 129,
+  "duration_seconds": 12,
+  "status": "completed"
 }
 ```
 
-- 键值锚点（`min_key` / `max_key`）统一以 JSON 字符串保存，避免大整数在下游丢失精度；连接信息不含密码；不记录 CSV 数据内容或 Base64 字段。
-- 所有 JSON 状态文件采用「临时文件 + fsync + rename」原子写入，避免崩溃留下半截文件。
+- `rows`：该表迁移条数；
+- `finished_at`：完成时间（`YYYY-MM-dd HH:mm:ss`，未完成为 `null`）；
+- `total_bytes`：总数据量，取该表 CSV 字节数之和；`auto_delete_cache: true` 删除 CSV 前落盘，删缓存后统计仍完整；
+- `duration_seconds`：耗时（秒，从任务开始到该表完成，未完成为 `null`）；
+- `status`：`pending`（待处理）/ `running`（处理中）/ `completed`（已完成）/ `failed`（处理失败）。
+- 计划阶段写入 `result/tables.json`（全部待迁移表名）并为每张表建立初始 `pending` 的 `result/<source_table>.json`；开始处理改 `running`，结束后定稿；由该表 worker 独占原子写入（`tmp → fsync → rename`），任务级总统计由各表文件推导、不单独落盘，也不重复记录连接信息或键值锚点。
+- `log/` 下每个 worker 单独一份日志文件，文件名以 `worker0` 开头（如 `worker0.log`、`worker1.log`），单文件达到 10 MiB 后滚动到 `worker<N>.1.log`、`worker<N>.2.log` …；续跑从最大序号文件继续追加，不覆盖历史日志。
+- 所有时间字段统一 `YYYY-MM-dd HH:mm:ss`；所有 JSON 状态文件采用「临时文件 + fsync + rename」原子写入，避免崩溃留下半截文件。
 
-**待确认**：任务 ID 规则（配置哈希 vs 用户指定任务名）、UPSERT 幂等策略是否接受、无唯一键表的处理、并发在途 worker 的停止时机、统计 JSON 字段布局。
+**待确认**：自动建表索引范围与 `create_table` 默认值、并发在途 worker 的停止时机、`batch_size` 计算依据、catalog 探测归属与跨库 DDL 转换范围、`last_error.part` 是否改名为 `csv_file`。（工作目录结构、命名、文件职责、索引键自动捕捉、导入与恢复、续跑校验与统计 JSON 字段布局已收敛为 v0.69 通用模板草案，尚未整体定稿；不生成 manifest、不做 CSV 校验码、不做 UPSERT，无主键表校验退出。）
 
 ## 4. D1 — 一期支持哪些数据库 + 驱动实现取舍
 
@@ -712,3 +714,28 @@ Rust 没有类似 JDBC 的官方统一驱动标准。现成可复用的是 SQLx 
 | v0.42 | 2026-12-29 | D1 给出建议结论：MySQL/PostgreSQL 各用具体连接池分别实现，不引入 `sqlx::Any` 共享连接层；样板代码由 `core` 通用辅助收敛；清理 3.7 中已被 `max_connections` 取代的旧待确认项 |
 | v0.43 | 2026-12-29 | 确认 D1；新增 3.12.1 节建议草案：任务隔离目录结构、index 配置信息含义、进度锚点与 UPSERT 幂等续跑、续跑校验、并发失败即停、统计信息 JSON 格式 |
 | v0.44 | 2026-12-29 | 项目整体更名为 `dbtool`：项目目录、文档标题、配置示例注释与内部 crate 前缀统一为 `dbtool` / `dbtool-*` |
+| v0.45 | 2026-12-29 | 定稿 3.12.1 `work_dir` 通用模板并新增 `examples/workdir-sample/`：表目录取转义后源表名，移除所有配置/连接/任务/索引级哈希与指纹、移除版本号与跨版本兼容层，续跑校验改为直接比对可读内容，`auto_delete_cache` 按表清理 |
+| v0.46 | 2026-12-29 | `work_dir` 下不再建任务子目录，`task.json` 与 `index/tables.json` 合并为根目录 `index.json`，取消 `index/` 目录 |
+| v0.47 | 2026-12-29 | 进度按表拆为 `progress/<source_table>.json`，取消全局 `state.json` 与 `journal.ndjson`，消除并发落盘锁与写放大；错误点记入各表 `last_error`，任务级状态由各表状态推导 |
+| v0.48 | 2026-12-29 | 定稿排序键自动捕捉与 offset 适配（支持多字段联合主键与多个唯一非空索引择一、无主键表校验退出、锚点统一为字符串数组）；取消 UPSERT 改为直接 INSERT + 续跑首个片段同事务 DELETE 后 INSERT 对齐；补充强制关闭恢复规则；样例锚点同步为数组 |
+| v0.49 | 2026-12-29 | 撤回「已定稿」状态改为草案；所有时间统一 `YYYY-MM-dd HH:mm:ss`；取消 `manifest.json` 与 CSV 字节数/行数/SHA-256 校验码，字段信息以 `index.json` + `meta/*.schema.json` 为唯一来源、全局不冗余；`progress/<table>.json` 改为 `export`/`import` 两段状态与 offset（顺序执行、先写文件后写进度、写文件失败则不写进度） |
+| v0.50 | 2026-12-29 | 精简 `meta/*.schema.json`：`captured_at` 改 `create_time`，去掉 `side` / `version` / `unique_indexes` / `indexes`，`source_type` / `target_type` 统一为 `type`；排序键只认 `primary_key`、无主键直接校验退出 |
+| v0.51 | 2026-12-29 | 去掉 `index.json.created_tables`；续跑建表放行改由 `progress/<source_table>.json` 是否存在推导（计划阶段即建初始 `pending` 进度文件），`index.json` 一次写入后只读 |
+| v0.52 | 2026-12-29 | `index.json` 的 `order_by` 更名为 `index_key`；`meta/*.schema.json` 去掉 `primary_key`，主键仅由系统探测并落到 `index_key`，不在 `work_dir` 冗余记录 |
+| v0.53 | 2026-12-29 | 取消 `meta/` 目录与两份 `schema.json`；`row_estimate`、`avg_row_bytes` 并入 `index.json.tables[]`，列类型/长度/可空/字符集/主键/索引全部改为从两端数据库 catalog 实时探测、不落盘；`work_dir` 收敛为 `index.json` + `data/` + `progress/` + `stats/`（本版初稿将 `data/` 写作 `export/`） |
+| v0.54 | 2026-12-30 | 导出缓存目录由 `export/` 更名为 `data/`，CSV 文件名去掉 `part-` 前缀并改为 9 位数字递增（`000000001.csv` 起） |
+| v0.55 | 2026-12-30 | 恢复源字段元信息本地落盘：在 CSV 同级建 `data/<source_table>/meta.json`（源列名/类型/可空、目标表与列映射、`index_key`、`row_estimate`/`avg_row_bytes`，顺序即 CSV 列序，不建 `meta/` 目录）；`index.json` 不再定义表，只保存源/目标端连接信息（`driver`/`host`/`port`/`database`，不含账号密码）；`auto_delete_cache` 仅删 CSV、保留 `meta.json` |
+| v0.56 | 2026-12-30 | 导出缓存目录由 `data/` 更名为 `source/`；`meta.json` 去掉 `source_table` / `target_table`（目录名即源表标识，目标表名由 `mapping.table` 规则解析，不重复落盘） |
+| v0.57 | 2026-12-30 | `source/<table>/meta.json` 的 `columns[]` 中 `source` 改名为 `name`、去掉 `target`，仅保留 `name`/`type`/`nullable`；新增 `target/<target_table>.meta.json`（`source` 源表名 + `columns[]` 的 `name`/`source` 映射与可选 `convert` 值转换函数），不记录类型与可空性 |
+| v0.58 | 2026-12-30 | 源侧导出状态与 offset 从 `progress/<source_table>.json` 拆出，改为与 CSV 同级的 `source/<source_table>/status.json`；`progress/<source_table>.json` 只保留目标侧导入状态与 offset，两份状态采用相同扁平结构（含各自 `last_error`）；`auto_delete_cache` 保留 `status.json` |
+| v0.59 | 2026-12-30 | `progress/` 改名为 `status/` 并移入 `target/status/<source_table>.json`；`target/<target_table>.meta.json` 移入 `target/meta/`，目标侧产物统一收敛到 `target/` 下 |
+| v0.60 | 2026-12-30 | 两份状态文件中的 `last_part` 改名为 `last_csv_file` |
+| v0.61 | 2026-12-30 | `last_csv_file` 的值由 CSV 编号改为具体文件路径 |
+| v0.62 | 2026-12-30 | `last_csv_file` 按所处目录区分基准：源侧与 CSV 同级，记相对本表目录的文件名（如 `000000001.csv`）；目标侧记相对 `work_dir` 的路径（如 `source/table1/000000001.csv`） |
+| v0.63 | 2026-12-30 | `target/` 改为与 `source/` 相同的按表目录结构与文件命名：`target/<target_table>/meta.json` 与 `target/<target_table>/status.json`（取消 `target/meta/`、`target/status/` 及 `<target_table>.meta.json` 后缀） |
+| v0.64 | 2026-12-30 | `index.json` 由「脱敏连接信息」扩展为「完整连接信息（含 `username`、`password`、`max_connections`，密码内部加密为 `enc:AES-GCM:<base64>`）+ `task` 段 yaml 任务配置快照（`tables`、`mapping`、`worker_count`、`auto_delete_cache`、`create_table`、`truncate_table`）」，续跑自包含、不再依赖原 yaml 文件 |
+| v0.65 | 2026-12-30 | 两份 `status.json` 新增 `create_at`（状态文件创建时间，计划阶段建立初始 `pending` 时写入、后续更新不再改动），与 `updated_at` 统一 `YYYY-MM-dd HH:mm:ss` 格式 |
+| v0.66 | 2026-12-30 | `stats/summary.json` 改为 `summary/<source_table>.json` 每表一份，仅含 `rows`（条数）、`finished_at`（完成时间）、`total_bytes`（总数据量，CSV 字节数）、`duration_seconds`（耗时，秒）、`status`（`pending` / `running` / `completed` / `failed`）；任务级总统计由各表文件推导、不单独落盘 |
+| v0.67 | 2026-12-30 | 统计目录 `summary/` 改名为 `result/` 并新增 `result/tables.json`（源表名 → 对应统计文件路径的结果索引）；`index.json` 新增 `dirs` 数组索引各子文件夹（`source`、`target`、`result`、`log`）；新增 `log/` 目录，每个 worker 独占一份 `worker<N>` 开头的日志文件，单文件超过 10 MiB 滚动到下一个序号文件 |
+| v0.68 | 2026-12-30 | 明确 `index.json.dirs` 只索引 `work_dir` 下**全部文件夹**（含各表子目录的相对路径），不记录任何具体文件；`result/tables.json` 改为只记录全部需要迁移的源表名（数组），不记录统计路径或映射 |
+| v0.69 | 2026-12-30 | `index.json.dirs` 由枚举全部文件夹改为**目录命名映射**（`source` / `target` / `result` / `log` 名字 → 相对 `work_dir` 的目录路径），供调用方通过 `index.json.dirs.<名字>` 访问；不枚举 `table1` 等按表生成的子目录、不含具体文件 |

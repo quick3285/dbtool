@@ -1,0 +1,8 @@
+{
+  "source": "orders",
+  "columns": [
+    { "name": "t_id", "source": "id" },
+    { "name": "t_amount", "source": "amount" },
+    { "name": "t_note", "source": "note" }
+  ]
+}

@@ -1,0 +1,7 @@
+2026-12-29 21:00:00 INFO worker=0 task started
+2026-12-29 21:00:00 INFO worker=0 table=table1 export 000000001.csv done rows=3
+2026-12-29 21:00:06 INFO worker=0 table=table1 export 000000002.csv done rows=5
+2026-12-29 21:00:06 INFO worker=0 table=table1 import 000000001.csv done rows=3
+2026-12-29 21:00:12 INFO worker=0 table=table1 import 000000002.csv done rows=5
+2026-12-29 21:00:12 INFO worker=0 table=table1 completed
+2026-12-29 21:00:14 INFO worker=0 table=table2 completed

@@ -1,0 +1,9 @@
+{
+  "source": "table1",
+  "columns": [
+    { "name": "t_id", "source": "id" },
+    { "name": "p_name", "source": "name", "convert": "@trim()" },
+    { "name": "t_code", "source": "code" },
+    { "name": "t_created_at", "source": "created_at" }
+  ]
+}

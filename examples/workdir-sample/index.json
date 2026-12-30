@@ -1,0 +1,48 @@
+{
+  "source": {
+    "driver": "mysql",
+    "host": "127.0.0.1",
+    "port": 3306,
+    "database": "source_db",
+    "username": "app_user",
+    "password": "enc:AES-GCM:EXAMPLE_CIPHERTEXT_SOURCE",
+    "max_connections": 8
+  },
+  "target": {
+    "driver": "postgres",
+    "host": "127.0.0.1",
+    "port": 5432,
+    "database": "target_db",
+    "username": "app_user",
+    "password": "enc:AES-GCM:EXAMPLE_CIPHERTEXT_TARGET",
+    "max_connections": 8
+  },
+  "task": {
+    "tables": ["table1", "table2", "orders"],
+    "mapping": {
+      "table": [
+        "table1 -> t_table1",
+        "* -> @prefix(t_)"
+      ],
+      "column": [
+        "table1.name -> p_name",
+        "*.* -> @prefix(t_)"
+      ],
+      "value": [
+        "table1.name -> @trim()",
+        "table1.*.bpchar -> @trim()",
+        "*.*.bpchar -> @trim()"
+      ]
+    },
+    "worker_count": 2,
+    "auto_delete_cache": false,
+    "create_table": true,
+    "truncate_table": false
+  },
+  "dirs": {
+    "source": "source",
+    "target": "target",
+    "result": "result",
+    "log": "log"
+  }
+}

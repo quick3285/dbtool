@@ -1,0 +1,9 @@
+{
+  "index_key": ["id"],
+  "row_estimate": 860,
+  "avg_row_bytes": 40,
+  "columns": [
+    { "name": "id", "type": "int(11)", "nullable": false },
+    { "name": "code", "type": "varchar(32)", "nullable": true }
+  ]
+}

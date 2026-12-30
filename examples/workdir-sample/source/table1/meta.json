@@ -1,0 +1,11 @@
+{
+  "index_key": ["id"],
+  "row_estimate": 1234,
+  "avg_row_bytes": 96,
+  "columns": [
+    { "name": "id", "type": "int(11)", "nullable": false },
+    { "name": "name", "type": "varchar(64)", "nullable": true },
+    { "name": "code", "type": "varchar(32)", "nullable": true },
+    { "name": "created_at", "type": "bigint", "nullable": true }
+  ]
+}
